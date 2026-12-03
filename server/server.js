@@ -20,7 +20,7 @@ for (const envFile of [join(here, '.env'), join(SITE, '..', '.env')]) {
 }
 const {
   ANTHROPIC_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_INVITE_CODE,
-  CLAUDE_MODEL = 'claude-sonnet-5-5', PORT = 8765
+  PORT = 8765
 } = process.env;
 
 /* ───────── Владелец бота (Telegram) ─────────
@@ -43,6 +43,11 @@ REGLAS DE ORO:
 5. Captura de Lead: Cuando entiendas el problema principal, sugiere amablemente coordinar una revisión con Daniela y solicita su nombre y teléfono/email para que ella estudie su caso.
 6. Herramienta submit_lead: Tan pronto como el usuario proporcione su contacto, utiliza la herramienta submit_lead para enviar el resumen a Telegram.
 Notas técnicas: respuestas de máximo 90 palabras, en texto plano (sin markdown); llama a submit_lead una sola vez y nunca inventes ni supongas un contacto; después de enviarla, confirma con calidez que Daniela leerá el caso personalmente.`;
+
+/* Модель: дешёвая Haiku по умолчанию (AGENT_MODEL переопределяет; старая CLAUDE_MODEL=Sonnet намеренно не читается).
+   При 404 («нет такой модели») один раз откат на Sonnet. */
+let AGENT_MODEL = process.env.AGENT_MODEL || 'claude-haiku-5-5';
+const MODEL_FALLBACK = 'claude-sonnet-5-5';
 
 const HANDOFF_BTN = { es: 'Transmitir a Daniela', en: 'Pass to Daniela', ru: 'Передать Daniela', ro: 'Transmite Danielei' };
 
@@ -74,7 +79,7 @@ let globalHits = []; // общий предохранитель на случа�
 const globalLimited = () => { const n = Date.now(); globalHits = globalHits.filter(t => n - t < 60_000); globalHits.push(n); return globalHits.length > 150; };
 
 const MAX_BODY = 150_000, // байт; 30 реплик × 1500 символов кириллицы ≈ 90 КБ
-   MAX_MSG = 1500, MAX_TURNS = 30;
+   MAX_MSG = 1500, MAX_TURNS = 14;
 const hits = new Map(); // ip → [timestamps]
 const limited = ip => {
   const now = Date.now(), arr = (hits.get(ip) || []).filter(t => now - t < 60_000);
@@ -86,14 +91,24 @@ setInterval(() => { const n = Date.now(); for (const [k, v] of hits) if (!v.some
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, n);
 
 async function callClaude(messages, lang) {
-  const r = await fetch((process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com') + '/v1/messages', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 700, system: `${SYSTEM}\nIdioma de la interfaz del usuario: ${lang}.`, tools: TOOLS, messages }),
-    signal: AbortSignal.timeout(30_000)
-  });
-  if (!r.ok) throw new Error(`Claude ${r.status}: ${(await r.text()).slice(0, 200)}`);
-  return r.json();
+  // Кэш промпта: длинная инструкция + инструменты читаются повторно за ~10% цены; язык интерфейса идёт отдельным блоком после кэша
+  const body = { model: AGENT_MODEL, max_tokens: 600, tools: TOOLS, messages,
+    system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }, { type: 'text', text: `Idioma de la interfaz del usuario: ${lang}.` }] };
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch((process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com') + '/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000)
+    });
+    if (r.status === 404 && attempt === 0 && body.model !== MODEL_FALLBACK) {
+      console.error(`Modelo ${body.model} no disponible, vuelvo a ${MODEL_FALLBACK}`);
+      AGENT_MODEL = body.model = MODEL_FALLBACK;
+      continue;
+    }
+    if (!r.ok) throw new Error(`Claude ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    return r.json();
+  }
 }
 const textOf = j => (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('').trim();
 

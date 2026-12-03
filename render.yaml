@@ -14,8 +14,8 @@ services:
         value: "22"
       - key: TRUST_PROXY
         value: "1"
-      - key: CLAUDE_MODEL
-        value: claude-sonnet-5-5
+      - key: AGENT_MODEL       # дешёвая Haiku; при 404 автооткат на Sonnet
+        value: claude-haiku-5-5
       # ALLOWED_ORIGINS здесь не задаём: нужна только если сайт открывается с ДРУГОГО домена,
       # тогда добавьте её вручную в Render → Environment (например https://example.github.io)
       - key: ANTHROPIC_API_KEY
